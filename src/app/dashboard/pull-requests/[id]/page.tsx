@@ -12,36 +12,21 @@ import {
   PullRequestScanHistory,
   type PullRequestScanHistoryItem,
 } from "@/components/scans/pr-scan-history";
-import { compareScans, type ComparableScanInput } from "@/lib/scans/comparison";
+import {
+  compareScans,
+  isGateConfigPartial,
+  mapScanResultToComparableInput,
+} from "@/lib/scans/comparison";
 import { extractStageTimings } from "@/lib/scans/stage-timings";
 
 export const dynamic = "force-dynamic";
 
-function isGateConfigPartial(gateConfig: unknown): boolean {
-  if (!gateConfig || typeof gateConfig !== "object") return false;
-  const gc = gateConfig as Record<string, unknown>;
-  if (gc.isPartialScan === true) return true;
-  if (Array.isArray(gc.skippedFiles) && gc.skippedFiles.length > 0) return true;
-  return false;
-}
-
-function toComparableInput(s: any): ComparableScanInput {
-  return {
-    id: s.id,
-    headSha: s.headSha,
-    createdAt: s.createdAt,
-    riskScore: s.riskScore,
-    policyDecision: s.policyDecision,
-    findings: s.findings || [],
-    isPartial: isGateConfigPartial(s.gateConfig),
-    status: "COMPLETED",
-  };
-}
-
 export default async function PullRequestDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams?: Promise<{ baseScanId?: string; targetScanId?: string }>;
 }) {
   const session = await auth();
   if (!session?.user?.id) {
@@ -49,6 +34,7 @@ export default async function PullRequestDetailPage({
   }
 
   const { id } = await params;
+  const resolvedSearchParams = searchParams ? await searchParams : undefined;
 
   const pr = await prisma.pullRequest.findFirst({
     where: {
@@ -96,9 +82,18 @@ export default async function PullRequestDetailPage({
 
   let initialComparison = null;
   if (pr.scans.length >= 2) {
+    const requestedBase = resolvedSearchParams?.baseScanId
+      ? pr.scans.find((s: any) => s.id === resolvedSearchParams.baseScanId)
+      : undefined;
+    const requestedTarget = resolvedSearchParams?.targetScanId
+      ? pr.scans.find((s: any) => s.id === resolvedSearchParams.targetScanId)
+      : undefined;
+    const baseScan = requestedBase ?? pr.scans[1];
+    const targetScan = requestedTarget ?? pr.scans[0];
+
     initialComparison = compareScans(
-      toComparableInput(pr.scans[1]), // earlier scan (base)
-      toComparableInput(pr.scans[0]), // latest scan (target)
+      mapScanResultToComparableInput(baseScan),
+      mapScanResultToComparableInput(targetScan),
     );
   }
 
