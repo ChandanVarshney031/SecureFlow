@@ -164,6 +164,10 @@ import {
 } from "@/lib/finding-taxonomy";
 import { logger, sanitizeLogValue } from "@/lib/logger";
 import { getActivePoliciesForUser } from "@/lib/policies/policy-cache";
+import {
+  partitionEnforcedAndShadowFindings,
+  tagShadowFindings,
+} from "@/lib/policies/enforcement-mode";
 import { notifyHighSeverityFindings } from "@/lib/integrations/slack";
 import { notifyBlockedScan } from "@/lib/integrations/notification-dispatcher";
 import { dispatchCriticalChatAlert } from "@/lib/integrations/chat-webhook";
@@ -1389,7 +1393,7 @@ export async function runPullRequestScan({
       );
     }
 
-   const fileChanges = pullRequestFilesResult.files
+    const fileChanges = pullRequestFilesResult.files
       .filter((file: any) => file.patch && file.status !== "removed")
       .map((file: any) => ({
         filename: file.filename,
@@ -1699,11 +1703,7 @@ export async function runPullRequestScan({
             { parentContext },
           );
     const scanExecuteMs = Math.max(0, Date.now() - scanExecuteStartedAt);
-    const findings = [
-      ...scanResult.findings,
-      ...commitEmailFindings,
-      ...prMetadataFindings,
-    ];
+    const findings = [...scanResult.findings, ...commitEmailFindings, ...prMetadataFindings];
 
     // Attach a stable content fingerprint to every finding so triage decisions
     // can be keyed off it and survive the latest-wins re-scan. When the repo
@@ -1737,7 +1737,9 @@ export async function runPullRequestScan({
     // Findings that still count toward enforcement — everything the user hasn't
     // dismissed. The full `findings` list is still persisted below (with its
     // fingerprint) so the dashboard can show dismissed items and left-join triage.
-    const nonDismissedFindings = findings.filter(
+    const taggedFindings =
+      activePolicies.length > 0 ? tagShadowFindings(findings, activePolicies) : findings;
+    const nonDismissedFindings = taggedFindings.filter(
       (f: any) => !suppressedFingerprints.has(f.fingerprint),
     );
 
@@ -2429,9 +2431,11 @@ export async function runPullRequestScan({
 
       dbPrId = dbPr.id; // Capture the DB ID for the lock record
 
-      // Risk score ignores dismissed findings so triaged-away issues stop
-      // counting toward the stored score (and the risk-trend average).
-      const riskScore = totalRiskScore(activeFindings as Array<{ severity: unknown }>);
+      // Risk score ignores dismissed and shadow-mode findings so neither
+      // inflates the stored score or the Check Run conclusion.
+      const riskScore = totalRiskScore(
+        partitionEnforcedAndShadowFindings(activeFindings).enforced as Array<{ severity: unknown }>,
+      );
 
       const persistedScanRecord = await withSpan(
         "db.write",
@@ -2543,6 +2547,9 @@ export async function runPullRequestScan({
                         ? f.confidenceReason.trim()
                         : null,
                     encryptionKeyId: encrypted.encryptionKeyId || null,
+                    ...(f.isShadow ? { isShadow: true } : {}),
+                    ...(f.shadowPolicyId ? { shadowPolicyId: f.shadowPolicyId } : {}),
+                    ...(f.shadowPolicyName ? { shadowPolicyName: f.shadowPolicyName } : {}),
                   };
                 }),
               },
