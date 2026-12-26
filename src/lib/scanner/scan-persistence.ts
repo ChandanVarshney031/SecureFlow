@@ -210,6 +210,7 @@ export interface FindingCreateInput {
   isBaseline?: boolean;
   complianceTags?: string[];
   encryptionKeyId?: string | null;
+  promptVersion?: string;
 }
 
 /**
@@ -293,6 +294,9 @@ export function findingCreateInput(finding: EnrichedScanFinding): FindingCreateI
       ]),
     ),
     encryptionKeyId: encrypted.encryptionKeyId || null,
+    ...(typeof finding.promptVersion === "string" && finding.promptVersion.trim()
+      ? { promptVersion: finding.promptVersion.trim() }
+      : {}),
   };
 }
 
@@ -324,6 +328,7 @@ export interface ScanResultCreateData {
   completionTokens?: number | null;
   totalTokens?: number | null;
   modelUsed?: string;
+  promptVersion?: string;
   findings: { create: FindingCreateInput[] };
 }
 
@@ -361,6 +366,7 @@ export function scanResultCreateData(args: {
   durationMs?: number | null;
   tokenUsage?: RawTokenUsageInput | null;
   modelUsed?: string | null;
+  promptVersion?: string | null;
 }): ScanResultCreateData {
   const durationMs =
     typeof args.durationMs === "number" && Number.isFinite(args.durationMs) && args.durationMs >= 0
@@ -395,7 +401,22 @@ export function scanResultCreateData(args: {
         }
       : {}),
     ...(args.modelUsed ? { modelUsed: args.modelUsed } : {}),
-    findings: { create: args.findingsToPersist.map(findingCreateInput) },
+    ...(typeof args.promptVersion === "string" && args.promptVersion.trim()
+      ? { promptVersion: args.promptVersion.trim() }
+      : {}),
+    findings: {
+      create: args.findingsToPersist.map((f) => {
+        const findingPromptVersion =
+          typeof f.promptVersion === "string" && f.promptVersion.trim()
+            ? f.promptVersion.trim()
+            : typeof args.promptVersion === "string" && args.promptVersion.trim()
+              ? args.promptVersion.trim()
+              : undefined;
+        return findingCreateInput(
+          findingPromptVersion ? { ...f, promptVersion: findingPromptVersion } : f,
+        );
+      }),
+    },
   };
 }
 
